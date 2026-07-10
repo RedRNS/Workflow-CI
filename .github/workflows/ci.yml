@@ -1,0 +1,171 @@
+# =============================================================
+# ci.yml  –  Kriteria 3 Skilled
+# Workflow CI: Melatih model Telco Churn dengan MLflow Project
+# Trigger  : push ke branch main
+# Artefak  : disimpan ke GitHub Actions (actions/upload-artifact)
+#
+# SETUP SEBELUM PUSH:
+#   1. Buka repo → Settings → Secrets and variables → Actions
+#   2. Tambahkan secret: DICODING_USERNAME = <username_dicoding_kamu>
+# =============================================================
+
+name: CI – Train Telco Churn Classifier
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:        # izinkan trigger manual dari tab Actions
+
+jobs:
+  train-and-upload:
+    runs-on: ubuntu-latest
+
+    steps:
+
+      # --------------------------------------------------------
+      # STEP 1 – CHECKOUT REPOSITORY
+      # --------------------------------------------------------
+      - name: Run actions/checkout@v3
+        uses: actions/checkout@v3
+
+      # --------------------------------------------------------
+      # STEP 2 – SET UP PYTHON 3.12.7
+      # --------------------------------------------------------
+      - name: Set up Python 3.12.7
+        uses: actions/setup-python@v4
+        with:
+          python-version: '3.12.7'
+
+      # --------------------------------------------------------
+      # STEP 3 – CHECK ENV
+      # Verifikasi versi Python, pip, dan struktur repository
+      # --------------------------------------------------------
+      - name: Check Env
+        run: |
+          echo "========== Python Version =========="
+          python --version
+
+          echo "========== Pip Version =========="
+          pip --version
+
+          echo "========== Working Directory =========="
+          pwd
+
+          echo "========== Repository Structure =========="
+          ls -la
+
+          echo "========== MLProject Contents =========="
+          ls -la MLProject/
+
+          echo "========== Dataset Contents =========="
+          ls -la MLProject/telco_churn_preprocessing/ || echo "Dataset folder not found!"
+
+      # --------------------------------------------------------
+      # STEP 4 – INSTALL DEPENDENCIES
+      # Instal semua library yang dibutuhkan oleh modelling.py
+      # (menggunakan --env-manager=local sehingga tidak perlu conda)
+      # --------------------------------------------------------
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+
+          pip install \
+            mlflow==2.19.0 \
+            scikit-learn==1.5.2 \
+            pandas==2.2.3 \
+            numpy==1.26.4 \
+            matplotlib==3.9.2 \
+            seaborn==0.13.2 \
+            cloudpickle
+
+          echo "========== Installed Packages (key) =========="
+          pip list | grep -E "mlflow|scikit|pandas|numpy|matplotlib|seaborn"
+
+      # --------------------------------------------------------
+      # STEP 5 – SET MLFLOW TRACKING URI
+      # Arahkan MLflow ke folder mlruns/ di workspace runner
+      # --------------------------------------------------------
+      - name: Set MLflow Tracking URI
+        run: |
+          mkdir -p ${{ github.workspace }}/mlruns
+
+          # Tulis ke GITHUB_ENV agar tersedia di step berikutnya
+          echo "MLFLOW_TRACKING_URI=file://${{ github.workspace }}/mlruns" >> $GITHUB_ENV
+
+          # Gunakan secret DICODING_USERNAME untuk nama experiment
+          # Jika secret belum ditambahkan, default "Eksperimen-NAMA_KAMU"
+          echo "MLFLOW_EXPERIMENT_NAME=Eksperimen-${{ secrets.DICODING_USERNAME || 'NAMA_KAMU' }}" >> $GITHUB_ENV
+
+          echo "Tracking URI : file://${{ github.workspace }}/mlruns"
+          echo "Experiment   : Eksperimen-${{ secrets.DICODING_USERNAME || 'NAMA_KAMU' }}"
+
+      # --------------------------------------------------------
+      # STEP 6 – RUN MLFLOW PROJECT
+      # --env-manager=local: gunakan Python yang sudah di-setup
+      # (tidak memerlukan conda, lebih cepat di CI)
+      # --------------------------------------------------------
+      - name: Run mlflow project
+        run: |
+          mlflow run ./MLProject \
+            --env-manager=local \
+            --experiment-name "Eksperimen-${{ secrets.DICODING_USERNAME || 'NAMA_KAMU' }}"
+
+      # --------------------------------------------------------
+      # STEP 7 – GET LATEST MLFLOW RUN_ID
+      # Tampilkan run ID terakhir untuk verifikasi
+      # --------------------------------------------------------
+      - name: Get latest MLflow run_id
+        run: |
+          echo "========== MLflow mlruns Directory =========="
+          ls -la ${{ github.workspace }}/mlruns/ || echo "mlruns directory not found!"
+
+          echo "========== Experiments =========="
+          ls -la ${{ github.workspace }}/mlruns/*/ 2>/dev/null || echo "No experiment folders"
+
+          echo "========== Latest Run (meta.yaml) =========="
+          find ${{ github.workspace }}/mlruns -name "meta.yaml" \
+            -not -path "*/tags/*" \
+            -not -path "*/metrics/*" \
+            -not -path "*/params/*" \
+            | head -5 | xargs cat 2>/dev/null || echo "No runs found yet"
+
+      # --------------------------------------------------------
+      # STEP 8 – INSTALL PYTHON DEPENDENCIES
+      # (step ini untuk kebutuhan post-processing / upload)
+      # --------------------------------------------------------
+      - name: Install Python dependencies
+        run: |
+          pip install requests
+          echo "Post-processing dependencies installed."
+
+      # --------------------------------------------------------
+      # STEP 9 – UPLOAD ARTEFAK KE GITHUB (OPSI A — RECOMMENDED)
+      #
+      # Artefak disimpan di GitHub Actions storage.
+      # Dapat diunduh dari: tab Actions → pilih run → bagian Artifacts
+      # Retensi: 30 hari
+      # --------------------------------------------------------
+      - name: Upload to GitHub (Actions Artifact)
+        uses: actions/upload-artifact@v4
+        with:
+          name: mlflow-artifacts-run-${{ github.run_number }}
+          path: ${{ github.workspace }}/mlruns/
+          retention-days: 30
+
+      # --------------------------------------------------------
+      # OPSI B – COMMIT ARTEFAK KEMBALI KE REPOSITORY
+      # (Aktifkan blok ini dan nonaktifkan Opsi A jika ingin
+      #  artefak masuk ke dalam repository itu sendiri)
+      #
+      # - name: Upload to GitHub (git commit)
+      #   run: |
+      #     git config --local user.email "actions@github.com"
+      #     git config --local user.name "GitHub Actions"
+      #     mkdir -p saved_artifacts
+      #     cp -r mlruns/ saved_artifacts/mlruns_run_${{ github.run_number }}/
+      #     git add saved_artifacts/
+      #     git diff --staged --quiet || git commit -m \
+      #       "ci: save mlflow artifacts [run ${{ github.run_number }}] [skip ci]"
+      #     git push https://x-access-token:${{ secrets.GITHUB_TOKEN }}@github.com/${{ github.repository }}.git
+      # --------------------------------------------------------
